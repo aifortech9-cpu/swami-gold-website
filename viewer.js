@@ -1,0 +1,27 @@
+/* Swami Gold: drag-to-turn jewellery viewer for product pages.
+   Each category loads models/<category>.json, a glTF 2.0 file with its buffer embedded. Export the real design as glTF Embedded (Y up), save it under the same name, and it appears here. */
+import * as THREE from 'three';
+import {jewel,studioMap,jewelEnv} from './jewels.js';
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)), {PI,sin,cos}=Math;
+export async function createViewer(canvas,type,{low=false}={}) {
+  const R=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'}); R.setPixelRatio(Math.min(devicePixelRatio||1,low?2.5:2)); R.toneMapping=THREE.ACESFilmicToneMapping; R.toneMappingExposure=1; R.shadowMap.enabled=true; R.shadowMap.type=THREE.PCFSoftShadowMap;
+  const S=new THREE.Scene(), cam=new THREE.PerspectiveCamera(26,1,.1,40), L=new THREE.TextureLoader(), tex=(f,x,y,s=true)=>{ const t=L.load('img/'+f); t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(x,y); if (s) t.colorSpace=THREE.SRGBColorSpace; return t; };
+  const [o,hdr]=await Promise.all([jewel(type,jewelEnv(R),{low}),studioMap()]);
+  hdr.mapping=THREE.EquirectangularReflectionMapping; const pm=new THREE.PMREMGenerator(R); S.environment=pm.fromEquirectangular(hdr).texture; pm.dispose(); S.environmentIntensity=1;
+  const bg=L.load('img/studio-blur.jpg'); bg.colorSpace=THREE.SRGBColorSpace; S.background=bg; S.backgroundIntensity=.55;
+  o.traverse(m=>{ if (m.isMesh) m.material.envMapIntensity*=2.1; }); const box=new THREE.Box3().setFromObject(o), c=box.getCenter(new THREE.Vector3()), z=box.getSize(new THREE.Vector3()); const spin=new THREE.Group(); o.position.set(-c.x,0,-c.z); spin.add(o); S.add(spin);
+  const floor=new THREE.Mesh(new THREE.CylinderGeometry(1.35,1.37,.2,96),new THREE.MeshPhysicalMaterial({map:tex('marble.jpg',1,1),color:0xd8cfc2,roughness:.16,clearcoat:.8,clearcoatRoughness:.05})); floor.position.y=-.1; floor.receiveShadow=true; const rim=new THREE.Mesh(new THREE.TorusGeometry(1.372,.016,12,160),new THREE.MeshStandardMaterial({color:new THREE.Color(1,.73,.31),metalness:1,roughness:.15})); rim.rotation.x=PI/2; rim.position.y=-.13; S.add(floor,rim);
+  /* soft contact shadow under the piece */
+  const cv=document.createElement('canvas'); cv.width=cv.height=128; const x=cv.getContext('2d'), g=x.createRadialGradient(64,64,4,64,64,62); g.addColorStop(0,'rgba(30,12,4,.75)'); g.addColorStop(.5,'rgba(30,12,4,.32)'); g.addColorStop(1,'rgba(30,12,4,0)'); x.fillStyle=g; x.fillRect(0,0,128,128); const sh=new THREE.Mesh(new THREE.PlaneGeometry(Math.max(z.x,.9)*1.15,Math.max(z.z,.7)*1.35),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(cv),transparent:true,depthWrite:false,opacity:.8})); sh.rotation.x=-PI/2; sh.position.y=.004; S.add(sh);
+  const key=new THREE.SpotLight(0xffe0b8,46,0,.36,.9,1.6); key.position.set(-2.4,6,3.8); key.target.position.set(0,.8,0); key.castShadow=true; key.shadow.mapSize.set(2048,2048); key.shadow.radius=7; key.shadow.bias=-.0003; key.shadow.normalBias=.012; S.add(key,key.target);
+  const sweep=new THREE.SpotLight(0xfff0d2,0,0,.4,1,1.2); sweep.position.set(-4,2,5); sweep.target.position.set(0,1,0); S.add(sweep,sweep.target);
+  const round=type==='bangles'||type==='rings'||type==='earrings', top=Math.max(box.max.y,1.2), f=new THREE.Vector3(0,top*.5+.02,0), fitH=top*1.28, fitW=Math.max(Math.hypot(z.x,round?z.z:0),1.2)*1.25; let a=.35,va=0,e=type==='rings'?.42:type==='bangles'?.2:.1,zoom=1,zt=1,run=true,last=0,sw=0; const P=new Map(); let pinch=0;
+  const fit=()=>{ const r=canvas.getBoundingClientRect(); R.setSize(Math.max(1,r.width),Math.max(1,r.height),false); cam.aspect=r.width/Math.max(1,r.height); cam.updateProjectionMatrix(); };
+  const set=()=>{ const t=2*Math.tan(cam.fov*PI/360), k=Math.max(fitH/t,fitW/t/cam.aspect)*zoom; cam.position.set(0,f.y+sin(e)*k,cos(e)*k); cam.lookAt(f); spin.rotation.y=a; S.environmentRotation.y=sin(a)*.18; const q=clamp(sw,0,1); sweep.intensity=60*sin(q*PI)**2; sweep.position.x=-5+10*q; };
+  const frame=n=>{ if (!run) return; requestAnimationFrame(frame); const dt=Math.min(.05,(n-last)/1000||.016); last=n; zoom+=(zt-zoom)*Math.min(1,dt*7); if (!P.size) { a+=(round?.42:cos(n/2400)*.2)*dt+va; va*=.93; } if (!round) a=clamp(a,-1.1,1.1); sw+=dt*(P.size?.7:.28); if (sw>2.2) sw=0; set(); R.render(S,cam); };
+  canvas.addEventListener('pointerdown',v=>{ P.set(v.pointerId,[v.clientX,v.clientY]); canvas.setPointerCapture(v.pointerId); if (sw>1) sw=0; pinch=0; });
+  canvas.addEventListener('pointermove',v=>{ const p=P.get(v.pointerId); if (!p) return; if (P.size>1) { P.set(v.pointerId,[v.clientX,v.clientY]); const [m,n]=[...P.values()], d=Math.hypot(m[0]-n[0],m[1]-n[1]); if (pinch) zt=clamp(zt*pinch/d,.42,1.15); pinch=d; return; } va=(v.clientX-p[0])*.0045; a+=va*1.5; e=clamp(e+(v.clientY-p[1])*.004,-.02,.95); P.set(v.pointerId,[v.clientX,v.clientY]); });
+  for (const n of ['pointerup','pointercancel']) canvas.addEventListener(n,v=>{ P.delete(v.pointerId); pinch=0; }); canvas.addEventListener('wheel',v=>{ v.preventDefault(); zt=clamp(zt*(1+v.deltaY*.0012),.42,1.15); },{passive:false});
+  addEventListener('resize',fit);
+  return { start(){ fit(); requestAnimationFrame(frame); }, zoom(k){ zt=clamp(zt*k,.42,1.15); }, stop(){ run=false; }, still(ang,el=e,z=1,q=0){ a=ang; e=el; zoom=zt=z; sw=q; fit(); set(); R.render(S,cam); }, dispose(){ run=false; removeEventListener('resize',fit); R.dispose(); R.forceContextLoss(); } };
+}
